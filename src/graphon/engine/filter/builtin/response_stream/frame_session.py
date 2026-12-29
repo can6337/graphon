@@ -38,6 +38,7 @@ from graphon.variables.segments import ArrayFileSegment, StringSegment
 from graphon.variables.variables import Variable
 
 from . import snapshot
+from .frame_graph import _NodeDefinition
 from .ids import EdgeID, NodeID
 from .reachability import _EdgeDecision, _ResponseReachability
 from .reply_order import _Reply, _ReplyOrder
@@ -668,6 +669,13 @@ class _FrameSession:
     ) -> list[EngineEvent]:
         selector_key = tuple(event.selector)
         if selector_key in self._referenced_selectors:
+            source = self.graph.nodes.get(event.node_id)
+            if isinstance(source, _NodeDefinition) and source.can_replace_output(
+                event.retry_index
+            ):
+                # Append-only clients cannot retract a failed attempt. The frame
+                # commit will supply the successful output or its default.
+                return []
             self._template_stream.append(event)
             return self._try_flush()
         if self._pass_unmatched_chunks:

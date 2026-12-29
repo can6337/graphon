@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 from typing import Any, cast
 
 from graphon.engine_events.frame import FrameStartedEvent
-from graphon.entities.base_node_data import BaseNodeData
+from graphon.entities.base_node_data import BaseNodeData, RetryConfig
 from graphon.enums import (
     BuiltinNodeTypes,
     ErrorStrategy,
@@ -37,6 +37,11 @@ class _NodeDefinition:
     template: Template = field(default_factory=lambda: Template(segments=[]))
     write_selectors: set[Selector] = field(default_factory=set)
     state: NodeState = NodeState.UNKNOWN
+    max_retries: int = 0
+    uses_default: bool = False
+
+    def can_replace_output(self, retry_index: int) -> bool:
+        return self.uses_default or retry_index < self.max_retries
 
     def get_streaming_template(self) -> Template:
         return self.template
@@ -110,6 +115,11 @@ def _build_node_definition(node_id: str, data: Mapping[str, Any]) -> _NodeDefini
     if data.get("error_strategy") == ErrorStrategy.FAIL_BRANCH:
         execution_type = NodeExecutionType.BRANCH
     node = _NodeDefinition(node_id, node_type, execution_type)
+    node.uses_default = data.get("error_strategy") == ErrorStrategy.DEFAULT_VALUE
+    if raw_retry_config := data.get("retry_config"):
+        retry_config = RetryConfig.model_validate(raw_retry_config)
+        if retry_config.retry_enabled:
+            node.max_retries = retry_config.max_retries
     if node_type == BuiltinNodeTypes.ANSWER:
         node.template = Template.from_answer_template(
             AnswerNodeData.model_validate(data).answer

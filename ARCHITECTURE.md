@@ -155,6 +155,13 @@ outer reference when the filter already knew at frame start that its source was
 skipped. Other missing outer references can defer streaming until the value
 arrives or the Answer completes.
 
+Child replies are append-only. For sources in the same child frame, the
+[frame session](src/graphon/engine/filter/builtin/response_stream/frame_session.py)
+ignores an attempt's referenced text chunks if the source configuration allows
+another retry or specifies `default-value`. If that attempt succeeds or the
+engine applies a default, each reference reads the committed value. The final
+allowed attempt can stream live when no default is configured.
+
 The filter emits child Answer chunks under the node's reserved execution ID
 and the `[answer_node_id, "answer"]` selector, with one final marker even for an
 empty reply. It can use committed Answer output to finish a child reply while

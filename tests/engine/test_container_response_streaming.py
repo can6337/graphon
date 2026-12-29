@@ -967,6 +967,93 @@ def test_handled_failure_settles_source_without_replaying_fallback(
     assert list(stream_filter.flush()) == []
 
 
+@pytest.mark.parametrize("container_type", ["loop", "iteration"])
+@pytest.mark.parametrize(
+    ("retry_enabled", "use_default", "first_reply"),
+    [
+        pytest.param(True, False, "A[fresh]/fresh!", id="retry-succeeds"),
+        pytest.param(True, True, "A[fallback]/fallback!", id="retries-exhausted"),
+        pytest.param(False, True, "A[fallback]/fallback!", id="immediate-default"),
+    ],
+)
+def test_child_answer_streams_the_committed_text_after_a_partial_failure(
+    container_type: str,
+    retry_enabled: bool,
+    use_default: bool,
+    first_reply: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    config = json.loads(
+        _make_body_dsl(container_type, answer="A[{{#source.text#}}]/{{#source.text#}}!")
+    )
+    config["dependencies"] = [_openai_dependency()]
+    source = next(node for node in config["graph"]["nodes"] if node["id"] == "source")
+    source["data"] = {
+        "type": "llm",
+        "container_id": "container",
+        "model": {
+            "provider": "openai",
+            "name": "gpt-4o",
+            "mode": "chat",
+            "completion_params": {},
+        },
+        "prompt_template": [{"role": "user", "text": "Reply"}],
+        "context": {"enabled": False},
+        "retry_config": {"retry_enabled": retry_enabled, "max_retries": 1},
+    }
+    if use_default:
+        source["data"]["error_strategy"] = "default-value"
+        source["data"]["default_value"] = [
+            {"key": "text", "type": "string", "value": "fallback"}
+        ]
+    first_reply_attempts = ["abandoned"]
+    if retry_enabled:
+        first_reply_attempts.append("abandoned" if use_default else "fresh")
+    attempts = iter([*first_reply_attempts, "next"])
+
+    def stream_model(_model: object, **_kwargs: Any) -> Generator[LLMResultChunk]:
+        text = next(attempts)
+        yield _stream_chunk(text)
+        if text == "abandoned":
+            msg = "stream interrupted"
+            raise RuntimeError(msg)
+
+    model = fake_slim_llm(monkeypatch, responses={})
+    monkeypatch.setattr(model, "invoke_llm", stream_model)
+    engine = loads(
+        json.dumps(config),
+        credentials=dict(_openai_credentials()),
+        start_inputs={"items": [0, 1]},
+        workers=1,
+    )
+    output = list(
+        filter_engine_events(
+            engine.run(),
+            filters=[ResponseStreamFilter()],
+            context=EngineEventFilterContext.from_engine(engine),
+        )
+    )
+    replies = [
+        event
+        for event in output
+        if isinstance(event, NodeRunSucceededEvent)
+        and event.node_id in {"answer", "done"}
+    ]
+    assert [reply.node_run_result.outputs["answer"] for reply in replies] == [
+        first_reply,
+        "A[next]/next!",
+        "done",
+    ]
+    chunks = _select_stream_chunks(output)
+    for reply in replies:
+        parts = [chunk for chunk in chunks if chunk.id == reply.id]
+        assert parts
+        assert parts[-1].is_final
+        assert not any(chunk.is_final for chunk in parts[:-1])
+        assert _join_stream_text(parts) == reply.node_run_result.outputs["answer"]
+    assert _join_stream_text(output) == f"{first_reply}A[next]/next!done"
+
+
 @pytest.mark.parametrize("save_restore", [False, True])
 @pytest.mark.parametrize("already_displayed", [False, True])
 def test_retry_replaces_only_undisplayed_attempt(
